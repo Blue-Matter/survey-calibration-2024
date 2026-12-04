@@ -1,0 +1,289 @@
+---
+title: "Supplement to: Index of abundance standardization across survey vessel changes when comparative fishing is not possible"
+author: "Quang C. Huynh, Sean C. Anderson, and Kevin J. Hedges"
+output: 
+  officedown::rdocx_document:
+    base_format: "bookdown::word_document2"
+    reference_docx: "supplement_template.docx"
+    citation_package: biblatex
+    global_numbering: true
+    toc: true
+bibliography: "refs.bib"
+link-citations: true
+csl: csl/american-fisheries-society.csl
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+	echo = TRUE,
+	eval = FALSE,
+	out.width = "6in",
+	warning = TRUE,
+	warnings = TRUE
+)
+library(flextable)
+library(tidyverse)
+library(officer)
+
+fig_num <- officer::run_autonum(seq_id = "fig", pre_label = "Figure S", post_label = ". ")
+tab_num <- officer::run_autonum(seq_id = "tab", pre_label = "Table S", post_label = ". ")
+
+fig_fn <- function(bkm) {
+  officer::run_autonum(seq_id = "fig", pre_label = "Figure S", post_label = ". ", bkm = bkm)
+}
+
+fig_caption <- function(label, bkm = NULL) {
+  officer::block_caption(label, style = "Image Caption", autonum = officer::set_autonum_bookmark(fig_num, bkm))
+}
+tab_caption <- function(x, caption = NULL, bkm = NULL, ...) {
+  flextable::set_caption(x, caption, autonum = officer::set_autonum_bookmark(tab_num, bkm = bkm), 
+                         fp_p = officer::fp_par(text.align = "left"), ...)
+}
+
+include_graphics <- function(path, max_width = 6) {
+  img <- magick::image_read(path)
+  info <- magick::image_info(img)
+
+  # convert pixels to inches
+  px_to_in <- function(px, dpi = 300) px / dpi
+  w <- px_to_in(info$width)
+  h <- px_to_in(info$height)
+
+  # scale proportionally to fit fig.width
+  scale <- min(max_width / w, 1)
+  w_scaled <- w * scale
+  h_scaled <- h * scale
+
+  officer::external_img(path, width = w_scaled, height = h_scaled)
+}
+```
+
+\newpage
+
+# Model code
+
+We provide pseudocode to demonstrate how the various spatiotemporal models are fitted in the `sdmTMB` package when performing vessel calibration.
+The code uses an R data frame, named `data`, where each row identifies a set with the metadata described in Table \@ref(tab:metadata).
+
+```{r metadata, echo = FALSE, eval = TRUE, results="asis"}
+metadata <- data.frame(
+  Variable = c("X", "Y", "t", "catch", "effort", "vessel", "depth", "rho_CF"),
+  Description = c(
+    "Location of set, with longitude converted to UTM coordinates",
+    "Location of set, with latitude converted to UTM coordinates",
+    "Year of set",
+    "Total catch (numbers) of a species in set",
+    "Effort of set, for example, swept area",
+    "Name of vessel, assuming a change in vessel during the survey time series",
+    "Depth of set, example of an environmental covariate that explains catch rates",
+    "Direct calibration factor only for sets from the new vessel, otherwise value of 1 for sets from the old vessel"
+  )
+)
+
+flextable(metadata) %>%
+  tab_caption(
+    caption = "Description of metadata associated with survey sets used for fitting the various calibration models in the manuscript. Each row of the data frame provides metadata on a unique set in the survey.",
+    bkm = "metadata"
+  ) %>%
+  width(j = 2, width = 4)
+```
+
+\newpage
+
+## No calibration
+
+The simplest model configuration here does not estimate a calibration factor.
+The following R code creates a SPDE mesh from the locations of all sets in the survey.
+Then, a spatiotemporal model is fitted with intercept, spatial field, random walk spatiotemporal field, effort offset in log space, and the negative binomial likelihood with log link function:
+
+```{r}
+mesh <- make_mesh(data, xy_cols = c("X", "Y"))
+fit <- sdmTMB(
+  formula = catch ~ 1,
+  data = data,
+  mesh = mesh,
+  time = "t",
+  family = nbinom2(link = "log"),
+  spatial = "on",
+  spatiotemporal = "rw",
+  offset = log(effort)
+)
+```
+
+## No calibration with covariate
+
+Spatiotemporal model fitting, with indirect calibration or direct calibration, can be performed with or without covariates.
+Here, we demonstrate an additional covariate, depth, as an explanatory variable for abundance. 
+In the example, depth is a quadratic function (order 2 polynomial) where stock density is highest at some intermediate depths but is lower at depths further away from the optimum:
+
+```{r}
+fit <- sdmTMB(
+  formula = catch ~ 1 + poly(depth, order = 2, raw = TRUE),
+  data = data,
+  mesh = mesh,
+  time = "t",
+  family = nbinom2(link = "log"),
+  spatial = "on",
+  spatiotemporal = "rw",
+  offset = log(effort)
+)
+```
+
+## Direct calibration
+
+To incorporate direct calibration in the spatiotemporal model, the calibration factor expands the catch for sets from the new vessel and is included in the offset, along with the effort. 
+For sets from the old vessel, the calibration factor should be 1.
+
+This example also includes the depth variable as an additional covariate:
+
+```{r}
+fit <- sdmTMB(
+  formula = catch ~ 1 + poly(depth, 2, raw = TRUE),
+  data = data,
+  mesh = mesh,
+  time = "t",
+  family = nbinom2(link = "log"),
+  spatial = "on",
+  spatiotemporal = "rw",
+  offset = log(effort/rho_ST)
+)
+```
+
+A variation of direct calibration, not explored in the main text, also includes comparative fishing sets. The model code would be:
+
+```{r}
+fit <- sdmTMB(
+  formula = catch ~ 1 + poly(depth, 2, raw = TRUE) + vessel,
+  data = data,
+  mesh = mesh,
+  time = "t",
+  family = nbinom2(link = "log"),
+  spatial = "on",
+  spatiotemporal = "rw",
+  offset = log(effort)
+)
+```
+
+where comparative fishing sets are included in the `data` object.
+
+## Indirect calibration
+
+To perform indirect calibration, the vessel is provided as a covariate, and the offset is the `log(effort)`. 
+The fixed effect for the vessel covariate is the calibration factor (in log space with use of the natural logarithm link function).
+No habitat covariate is used in this example:
+
+```{r}
+fit <- sdmTMB(
+  formula = catch ~ 1 + vessel,
+  data = data,
+  mesh = mesh,
+  time = "t",
+  family = nbinom2(link = "log"),
+  spatial = "on",
+  spatiotemporal = "rw",
+  offset = log(effort)
+)
+```
+
+Additional covariates can be included in the design matrix along with the vessel covariate:
+
+```{r}
+fit <- sdmTMB(
+  formula = catch ~ 1 + poly(depth, 2, raw = TRUE) + vessel,
+  data = data,
+  mesh = mesh,
+  time = "t",
+  family = nbinom2(link = "log"),
+  spatial = "on",
+  spatiotemporal = "rw",
+  offset = log(effort)
+)
+```
+
+\newpage
+
+# Figures
+
+```{r NPUE-validation, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/NPUE_casestudy.png"))
+```
+
+```{r NPUE-validation-caption, echo = FALSE, eval = TRUE}
+fig_caption(
+  "Spatial survey catch rates (NPUE) from the six species in the case studies. The spatial area (square kilometres) used to standardize the index is denoted under the name of each species.",
+  "NPUE-validation"
+)
+```
+
+```{r NPUE-depth, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/NPUE_casestudy_depth.png"))
+```
+
+```{r NPUE-depth-caption, echo = FALSE, eval = TRUE}
+fig_caption(
+  "Survey catch rates (NPUE) from the six species in the case studies as a function of depth (m). The x-axis is log-transformed. Outlier values greater than the 99th percentile were removed. Predictors of catch rates can be included as environmental covariates in the spatiotemporal calibration model.",
+  "NPUE-depth"
+)
+```
+
+```{r sim-grid, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/sampling.png"))
+```
+
+::: {custom-style="Image Caption"}
+`r fig_fn("sim-grid")` Simulated spatial density for a single year in the operating model, where the spatial correlation varies with the $\kappa$ parameter (decorrelation rate) of the Matérn covariance function. Grey circles indicate the location of 100 random sites for the simulated observations. The distance at which correlation of density decays is $\sqrt{8}/\kappa$ [@lindgren2011], with lower $\kappa$ value corresponding to larger spatial correlation range.
+:::
+
+```{r rho-gap, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/rho_gap.png"))
+```
+
+```{r rho-gap-caption, echo = FALSE, eval = TRUE}
+fig_caption(
+  "Estimates (points and 95% confidence interval linerange) of the indirect calibration factor (y-axis) when fitting the spatiotemporal model as the time gap between surveys increases (x-axis). The estimate may degrade as the time gap increases as the model must interpolate the population process across more time steps to estimate the calibration factor. The vertical dotted line and shaded region is the direct calibration factor from comparative fishing and the corresponding 95% confidence interval.",
+  "rho-gap"
+)
+```
+
+```{r sim-rho-gap-error, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/sim_rho_error_gap.png"))
+```
+
+```{r sim-rho-gap-error-caption, echo = FALSE, eval = TRUE}
+fig_caption(
+  "Distribution of error (median in points and vertical lines span 95% quantile) in the indirect calibration factor estimate (y-axis) in the simulation study. The x-axis indicates the error as the time gap between surveys increases (from 1 to 4 years). Colours identify the kappa parameter (lower values indicate higher spatial correlation) and shapes identify the dispersion parameter (lower values indicate higher variance) in the operating model. Rows show three levels of catchability differences between vessels. Columns show the evolution of spatiotemporal field in the operating model (either autoregressive or random walk).",
+  "sim-rho-gap-error"
+)
+```
+
+```{r sim-rho-gap-coverage, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/sim_rho_coverage_gap.png"))
+```
+
+::: {custom-style="Image Caption"}
+`r fig_fn("sim-rho-gap-coverage")`Coverage of the 95% confidence interval in the indirect calibration factor estimate (y-axis) in the simulation study. The x-axis indicates the coverage as the time gap between surveys increases (from 1 to 4 years). 
+:::
+
+\newpage
+
+```{r sim-RMSE-gap, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/sim_trend_RMSE_gap.png"))
+```
+
+::: {custom-style="Image Caption"}
+`r fig_fn("sim-RMSE-gap")`Dot and line plots of the root mean square error (RMSE) in the index trends (y-axis) in the simulation study. Circles with solid lines denote the RMSE from the indirectly calibrated index whereas crosses with dotted lines are from the uncalibrated index. Colours denote the spatial de-correlation parameter $\kappa$, where high values denote low spatial correlation. The circle shading (filled vs. open) denotes the dispersion parameter (lower values are more dispersed). The x-axis indicates the RMSE as the time gap between surveys increases.
+:::
+
+```{r sim-index-coverage, echo = FALSE, eval = TRUE}
+include_graphics(here::here("manuscript/figures/sim_index_gap_coverage.png"))
+```
+
+::: {custom-style="Image Caption"}
+`r fig_fn("sim-index-coverage")`Dot and line plots of the coverage in the relative index (y-axis with arcsine square root transformation) in the simulation study. The x-axis indicates the coverage as the time gap between surveys increases (from 1 to 4 years).
+:::
+
+
+
+\newpage
+
+# References
