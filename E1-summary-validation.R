@@ -42,15 +42,15 @@ mod <- lapply(filename, readRDS)
 NPUE <- lapply(1:length(mod), function(i) {
   if (grepl("NL", Names[i])) {
     mutate(mod[[i]][["data"]], NPUE = number/swept.area) %>%
-      select(NPUE, lat.start, long.start, year, log_depth) %>%
-      rename(LAT = lat.start, LON = long.start) %>%
+      select(NPUE, lat.start, long.start, year, log_depth, data.series) %>%
+      rename(LAT = lat.start, LON = long.start, GEAR = data.series) %>%
       mutate(Name = Names[i])
   } else {
     station <- readr::read_csv("validation_nefsc/Spring/22561_UNION_FSCS_SVSTA.csv", show_col_types = FALSE) # Merge AVGDEPTH
     mutate(mod[[i]][["data"]], NPUE = CATCH/EFFORT) %>%
       left_join(station %>% select(CRUISE6, STATION, SHG, STRATUM, TOW, AVGDEPTH)) %>%
-      mutate(log_depth = log(AVGDEPTH)) %>%
-      select(NPUE, LAT, LON, year, log_depth) %>%
+      mutate(log_depth = log(AVGDEPTH), GEAR = ifelse(SV_VESSEL == "AL", "Albatross", "Harry Bigelow")) %>%
+      select(NPUE, LAT, LON, year, log_depth, GEAR) %>%
       mutate(Name = Names[i])
   }
 }) %>%
@@ -117,6 +117,28 @@ g <- NPUE %>%
                      breaks = scales::breaks_log(base = exp(1))) +
   theme(strip.background = element_blank())
 ggsave("manuscript/figures/NPUE_casestudy_depth.png", g, height = 4, width = 6)
+
+# Plot NPUE by depth and gear
+g <- NPUE %>%
+  filter(NPUE < quantile(NPUE, probs = 0.99), .by = Name) %>%
+  ggplot(aes(exp(log_depth), NPUE, colour = GEAR)) +
+  geom_point(alpha = 0.25) +
+  facet_wrap(vars(Name), scales = "free") +
+  labs(x = "log(Depth)", colour = "Gear") +
+  scale_x_continuous(transform = "log",
+                     labels = scales::label_comma(),
+                     breaks = scales::breaks_log(base = exp(1))) +
+  theme(strip.background = element_blank())
+
+g <- NPUE %>%
+  ggplot(aes(exp(log_depth), colour = GEAR, fill = GEAR)) +
+  geom_density(alpha = 0.25) +
+  facet_wrap(vars(Name), scales = "free") +
+  labs(x = "log(Depth)", colour = "Gear", fill = "Gear") +
+  scale_x_continuous(transform = "log",
+                     labels = scales::label_comma(),
+                     breaks = scales::breaks_log(base = exp(1))) +
+  theme(strip.background = element_blank())
 
 
 # Get coefficients
